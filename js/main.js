@@ -1,17 +1,17 @@
-// Photo Booth 2027 — 경량판: 2027(손바닥 6 · 7) 효과 하나 + 얼굴 보정 + 색감 + 가로 4컷 사진/영상
+// Photo Booth 2027 — 경량판: 2027(손바닥 6 · 7) 효과 하나 + 얼굴 보정 + 색감 + 가로 4컷 사진 / 영상 촬영
 import { BeautyRenderer } from './beauty.js';
 import { FaceTracker, MaskPainter, buildOps, HandTracker } from './faces.js';
-import { LAYOUTS, THEMES, cellAspect, renderFrame, placeholder } from './frames.js';
+import { LAYOUTS, SINGLE, THEMES, renderFrame, placeholder } from './frames.js';
 import { YearEffect, STYLES, stylePreview } from './year.js';
 
 const W = 768, H = 480;             // 맥북 화면과 같은 16:10
 const CLIP_FPS = 12, CLIP_SEC = 3;  // 움직이는 네컷: 셔터 직전 3초
-const ORIENT = 'land';              // 가로 전용
+const MAX_REC = 60;                 // 영상 촬영 최대 길이(초)
 const $ = (id) => document.getElementById(id);
 
 const TONES = [{ id: 0, name: '원본' }, { id: 1, name: '맥북 웜' }, { id: 2, name: '흑백 화보' }];
 const TIMERS = [{ id: 3, name: '3초' }, { id: 5, name: '5초' }, { id: 7, name: '7초' }];
-const BW_THEMES = ['booth-bw', 'noir'];
+const MODES = [{ id: 'photo', name: '4컷 사진' }, { id: 'video', name: '영상' }];
 const BEAUTY = [
   { id: 'smooth', name: '피부 보정', def: 40 },
   { id: 'light', name: '조명 보정', def: 40 },
@@ -21,6 +21,10 @@ const BEAUTY = [
   { id: 'small', name: '얼굴 작게', def: 20 },
   { id: 'browThick', name: '눈썹 두께', def: 0, bi: true, sub: ['얇게', '두껍게'] },
   { id: 'browAngle', name: '눈썹 각도', def: 0, bi: true, sub: ['처지게', '올라가게'] },
+];
+const COLORS = [
+  { id: '#ffffff', name: '화이트' }, { id: '#1d1d1f', name: '블랙' }, { id: '#d8322a', name: '레드' }, { id: '#ff9dbb', name: '핑크' },
+  { id: '#b9a3e3', name: '보라' }, { id: '#8fc1ee', name: '하늘' }, { id: '#ffd866', name: '노랑' }, { id: '#7fae7a', name: '그린' },
 ];
 const LAYOUT_ICONS = {
   strip: '<svg viewBox="0 0 18 14"><rect x="5" y="0" width="8" height="2.8" rx=".6"/><rect x="5" y="3.7" width="8" height="2.8" rx=".6"/><rect x="5" y="7.4" width="8" height="2.8" rx=".6"/><rect x="5" y="11.1" width="8" height="2.8" rx=".6"/></svg>',
@@ -36,12 +40,14 @@ const store = {
 
 const year = new YearEffect();
 Object.assign(year, store.get('year', {}));
+if (!/^#[0-9a-f]{6}$/i.test(year.color)) year.color = '#ffffff';
 const state = {
-  yearOn: true, tone: 1, theme: store.get('theme', 'xoxo'), layout: 'grid', timer: 5, gloss: true,
+  mode: 'photo', yearOn: true, tone: 1, theme: store.get('theme', 'white'), layout: 'grid', timer: 5, gloss: false, ink: store.get('ink', ''), // ink 빈 값 = 프레임에 어울리는 기본 글자색
   beauty: Object.fromEntries(BEAUTY.map((b) => [b.id, { on: true, v: b.def }])),
   comparing: false, session: false,
 };
-const saveYear = () => store.set('year', { styleId: year.styleId, pos: year.pos, size: year.size });
+if (!THEMES.some((t) => t.id === state.theme)) state.theme = 'white'; // 예전 프레임을 기억하고 있던 브라우저
+const saveYear = () => store.set('year', { styleId: year.styleId, color: year.color, pos: year.pos, size: year.size });
 
 // ---------- 렌더러 ----------
 const view = $('view'); const vctx = view.getContext('2d');
@@ -52,7 +58,7 @@ const tracker = new FaceTracker();
 const handTracker = new HandTracker();
 const painter = new MaskPainter(W, H, 0.25);
 const video = document.createElement('video'); video.playsInline = true; video.muted = true;
-let faces = [], hands = [], gain = 1, gainTarget = 1, frameNo = 0, recording = null, lastClipAt = 0;
+let faces = [], hands = [], gain = 1, gainTarget = 1, frameNo = 0, recording = null, lastClipAt = 0, clip = null;
 const lumaCanvas = document.createElement('canvas'); lumaCanvas.width = 48; lumaCanvas.height = 30;
 
 function setStatus(s, live = false) { const el = $('status'); el.querySelector('span').textContent = s; el.classList.toggle('live', live); }
@@ -97,6 +103,7 @@ function loop(now) {
   } else { vctx.fillStyle = '#1c1c1e'; vctx.fillRect(0, 0, W, H); }
   if (state.yearOn) { year.draw(vctx, W, H, dt, hands); placeYearBox(); }
 
+  if (clip) drawClip(now);
   if (recording && now - lastClipAt >= 1000 / CLIP_FPS) {
     lastClipAt = now;
     const c = recording.length >= CLIP_FPS * CLIP_SEC ? recording.shift() : Object.assign(document.createElement('canvas'), { width: 384, height: 240 });
@@ -143,26 +150,30 @@ box.addEventListener('wheel', (ev) => { ev.preventDefault(); setSize(year.size *
 // ---------- 촬영 ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let sess = null;
+function setSession(on) { state.session = on; $('viewer').classList.toggle('shooting', on); $('modeList').classList.toggle('busy', on); $('shootBtn').disabled = on; }
+async function countdown() {
+  for (let s = state.timer; s >= 1; s--) {
+    const el = $('count'); el.textContent = s; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+    await sleep(1000);
+  }
+  $('count').textContent = '';
+}
+function shoot() { if (clip) stopClip(); else if (state.session) return; else if (state.mode === 'video') runVideo(); else runSession(); }
 async function runSession() {
   if (state.session) return;
-  state.session = true; $('viewer').classList.add('shooting');
+  setSession(true);
   const shots = [], clips = [];
-  $('shootBtn').disabled = true; renderDots(0);
+  renderDots(0);
   for (let i = 0; i < 4; i++) {
     year.reset(); setStatus(`${i + 1} / 4`, true);
     recording = []; lastClipAt = 0;
-    for (let s = state.timer; s >= 1; s--) {
-      const el = $('count'); el.textContent = s; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
-      await sleep(1000);
-    }
-    $('count').textContent = '';
+    await countdown();
     const shot = document.createElement('canvas'); shot.width = W; shot.height = H; shot.getContext('2d').drawImage(view, 0, 0);
     shutter(); shots.push(shot); clips.push(recording); recording = null;
     renderDots(i + 1); await sleep(900);
   }
-  state.session = false; $('viewer').classList.remove('shooting');
-  $('shootBtn').disabled = false; $('shotDots').innerHTML = '';
-  sess = { shots, clips, theme: state.theme, layout: state.layout };
+  setSession(false); $('shotDots').innerHTML = '';
+  sess = { kind: 'photo', shots, clips, theme: state.theme, layout: state.layout };
   openResult();
 }
 function renderDots(n) { $('shotDots').innerHTML = [0, 1, 2, 3].map((i) => `<b class="${i < n ? 'on' : ''}"></b>`).join(''); }
@@ -177,12 +188,69 @@ function shutter() {
   } catch {}
 }
 
-// ---------- 결과: 사진 + 움직이는 네컷 ----------
+// ---------- 영상 촬영: 화면(보정 · 색감 · 2027 포함)을 고른 프레임에 담아 소리와 함께 녹화 ----------
+async function runVideo() {
+  const mime = pickMime(true);
+  if (!mime || !view.captureStream) { setStatus('이 브라우저는 영상 촬영을 지원하지 않아요'); return; }
+  setSession(true); year.reset();
+  let mic = null;
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { setStatus('마이크 없이 소리 없는 영상으로 찍어요', true); }
+  await countdown();
+  const c = { theme: state.theme, caption: caption(), canvas: document.createElement('canvas'), chunks: [], mic, t0: performance.now() };
+  try {
+    renderFrame(SINGLE.id, c.theme, [view], 0, c.caption, c.canvas, frameOpts());
+    const stream = c.canvas.captureStream(30);
+    mic?.getAudioTracks().forEach((t) => stream.addTrack(t));
+    c.rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+    c.rec.ondataavailable = (e) => e.data.size && c.chunks.push(e.data);
+    c.rec.onstop = () => finishClip(c, mime);
+    c.rec.start(500);
+  } catch (err) {
+    console.error(err); mic?.getTracks().forEach((t) => t.stop()); setSession(false); setStatus('영상 녹화를 시작하지 못했어요'); return;
+  }
+  clip = c; setRecUI(true);
+}
+function drawClip(now) {
+  const t = (now - clip.t0) / 1000;
+  renderFrame(SINGLE.id, clip.theme, [view], Math.max(0.001, t), clip.caption, clip.canvas, frameOpts());
+  const s = Math.max(0, Math.floor(t)), label = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  if ($('recTime').textContent !== label) $('recTime').textContent = label;
+  if (t >= MAX_REC) stopClip();
+}
+function stopClip() { if (clip?.rec.state === 'recording') clip.rec.stop(); }
+function finishClip(c, mime) {
+  clip = null; c.mic?.getTracks().forEach((t) => t.stop()); setRecUI(false); setSession(false);
+  if (!c.chunks.length) { setStatus('영상이 저장되지 않았어요 · 다시 찍어 주세요'); return; }
+  res.token++; sess = { kind: 'video' };
+  setVideo(new Blob(c.chunks, { type: mime.split(';')[0] }), mime);
+  openResult();
+}
+function setRecUI(on) {
+  $('recBadge').hidden = !on; $('recTime').textContent = '0:00';
+  const b = $('shootBtn'); b.classList.toggle('stop', on); if (on) b.disabled = false; labelShoot(on);
+}
+function labelShoot(on = false) {
+  const s = on ? '녹화 멈추기' : state.mode === 'video' ? '영상 촬영 시작' : '4컷 촬영 시작';
+  $('shootBtn').setAttribute('aria-label', s); $('shootBtn').title = `${s} (Enter)`;
+}
+// 탭을 벗어나면 화면이 멈추므로 거기까지만 저장
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopClip(); });
+
+// ---------- 결과: 사진 + 움직이는 네컷 / 영상 ----------
 const res = { photoURL: null, videoURL: null, videoExt: 'webm', token: 0 };
-const frameOpts = () => ({ gloss: state.gloss, orient: ORIENT });
+const frameOpts = () => ({ gloss: state.gloss, ink: state.ink });
 const caption = () => $('caption').value.trim() || '2027';
-function openResult() { $('result').hidden = false; buildResultChoosers(); refreshResult(); }
+function openResult() {
+  const isVideo = sess.kind === 'video', v = $('resultVid');
+  $('result').hidden = false; $('result').classList.toggle('video', isVideo);
+  $('resultTitle').textContent = isVideo ? '영상 완성' : '네컷 완성'; $('vidCaption').textContent = isVideo ? '영상' : '움직이는 네컷';
+  v.muted = !isVideo; v.controls = isVideo; v.loop = !isVideo;
+  if (isVideo) { v.play().catch(() => {}); return; }
+  buildResultChoosers(); refreshResult();
+}
+function closeResult() { $('result').hidden = true; res.token++; $('resultVid').pause(); }
 function buildResultChoosers() {
+  buildColors($('inkList2'), true, () => state.ink, (v) => { setInk(v); buildResultChoosers(); refreshResult(); });
   buildFrameChooser($('frameList2'), () => sess.theme, (id) => { sess.theme = id; refreshResult(); }, () => sess.layout);
   buildSeg($('layoutList2'), LAYOUTS, () => sess.layout, (id) => { sess.layout = id; buildResultChoosers(); refreshResult(); });
 }
@@ -191,8 +259,8 @@ function refreshResult() {
   c.toBlob((b) => { if (res.photoURL) URL.revokeObjectURL(res.photoURL); res.photoURL = URL.createObjectURL(b); $('resultImg').src = res.photoURL; }, 'image/png');
   makeVideo();
 }
-function pickMime() {
-  const list = ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+function pickMime(audio) {
+  const list = audio ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   return list.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
 }
 async function makeVideo() {
@@ -220,10 +288,13 @@ async function makeVideo() {
   });
   await done;
   if (token !== res.token) return;
+  setVideo(new Blob(chunks, { type: mime.split(';')[0] }), mime);
+  $('resultVid').play().catch(() => {});
+}
+function setVideo(blob, mime) {
   if (res.videoURL) URL.revokeObjectURL(res.videoURL);
-  res.videoURL = URL.createObjectURL(new Blob(chunks, { type: mime.split(';')[0] })); res.videoExt = mime.includes('mp4') ? 'mp4' : 'webm';
-  const v = $('resultVid'); v.src = res.videoURL; v.play().catch(() => {});
-  $('vidProgress').textContent = ''; $('saveVideo').disabled = false;
+  res.videoURL = URL.createObjectURL(blob); res.videoExt = mime.includes('mp4') ? 'mp4' : 'webm';
+  $('resultVid').src = res.videoURL; $('vidProgress').textContent = ''; $('saveVideo').disabled = false;
 }
 function download(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
@@ -276,6 +347,17 @@ function buildBeauty() {
     sw.onchange = () => { st.on = sw.checked; row.classList.toggle('off', !st.on); };
   });
 }
+function buildColors(el, auto, get, set) {
+  const cur = get(), custom = cur && !COLORS.some((c) => c.id === cur);
+  el.innerHTML = (auto ? `<button class="auto ${cur ? '' : 'on'}" data-c="" aria-pressed="${!cur}">자동</button>` : '')
+    + COLORS.map((c) => `<button data-c="${c.id}" class="${c.id === cur ? 'on' : ''}" style="--c:${c.id}" title="${c.name}" aria-label="${c.name}" aria-pressed="${c.id === cur}"></button>`).join('')
+    + `<label class="custom ${custom ? 'on' : ''}" title="직접 고르기"><input type="color" value="${cur || '#ffffff'}" aria-label="글자색 직접 고르기"></label>`;
+  const pick = (v) => { set(v); buildColors(el, auto, get, set); };
+  el.onclick = (ev) => { const b = ev.target.closest('button'); if (b) pick(b.dataset.c); };
+  el.querySelector('input').onchange = (ev) => pick(ev.target.value);
+}
+function setInk(v) { state.ink = v; store.set('ink', v); buildInk(); buildFrames(); }
+function buildInk() { buildColors($('inkList'), true, () => state.ink, setInk); }
 function buildStyles() {
   const el = $('styleList'); el.innerHTML = '';
   for (const s of STYLES) {
@@ -288,11 +370,11 @@ function buildStyles() {
 function buildTones() { buildSeg($('toneList'), TONES, () => state.tone, (v) => { state.tone = v; }); }
 function setTheme(id) {
   state.theme = id; store.set('theme', id);
-  if (BW_THEMES.includes(id) && state.tone !== 2) { state.tone = 2; buildTones(); setStatus('흑백 프레임이라 흑백 화보 톤을 같이 켰어요', true); }
 }
-function buildFrames() { buildFrameChooser($('frameList'), () => state.theme, setTheme, () => state.layout); }
+function buildFrames() { buildFrameChooser($('frameList'), () => state.theme, setTheme, () => (state.mode === 'video' ? SINGLE.id : state.layout)); }
+function setMode(id) { state.mode = id; document.body.classList.toggle('mode-video', id === 'video'); labelShoot(); buildFrames(); }
 
-$('shootBtn').onclick = runSession;
+$('shootBtn').onclick = shoot;
 $('sizeRange').oninput = (e) => setSize(+e.target.value / 100);
 $('yearReset').onclick = () => { year.pos = { x: 0.06, y: 0.86 }; setSize(0.2); };
 $('yearToggle').onclick = () => { state.yearOn = !state.yearOn; $('yearToggle').classList.toggle('on', state.yearOn); $('viewer').classList.toggle('off', !state.yearOn); updateHint(); };
@@ -304,19 +386,21 @@ $('caption').onchange = buildFrames;
 $('glossToggle').onchange = (e) => { state.gloss = e.target.checked; buildFrames(); };
 window.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea')) return;
-  if (e.key === 'Enter' && $('result').hidden) runSession();
+  if (e.key === 'Enter' && $('result').hidden) { e.preventDefault(); if (!e.repeat) shoot(); }
   if (e.key === 'Escape' && !$('result').hidden) $('closeResult').click();
 });
-$('closeResult').onclick = () => { $('result').hidden = true; res.token++; };
-$('retake').onclick = () => { $('result').hidden = true; res.token++; runSession(); };
+$('closeResult').onclick = closeResult;
+$('retake').onclick = () => { closeResult(); shoot(); };
 $('savePhoto').onclick = () => res.photoURL && download(res.photoURL, `photobooth-2027-${stamp()}.png`);
 $('saveVideo').onclick = () => res.videoURL && download(res.videoURL, `photobooth-2027-${stamp()}.${res.videoExt}`);
 
 // ---------- 시작 ----------
 async function start() {
-  const fams = ["'DM Serif Display'", "'Pinyon Script'", "700 1em 'Cinzel Decorative'", "'Cinzel'", "'IM Fell English'", "italic 1em 'IM Fell English'", "'VT323'", "'Special Elite'", "'Gowun Batang'", "'Bebas Neue'", "700 1em 'Caveat'", "'Anton'", "'Yellowtail'"];
+  const fams = ["'DM Serif Display'", "'Bebas Neue'", "700 1em 'Caveat'", "'Anton'", "'Yellowtail'"];
   await Promise.race([Promise.all(fams.map((f) => document.fonts.load(f.includes('1em') ? f : `40px ${f}`).catch(() => {}))), sleep(4000)]);
-  buildTones(); buildBeauty(); buildFrames(); buildLayoutIcons(); buildStyles(); syncSize();
+  buildTones(); buildBeauty(); buildFrames(); buildLayoutIcons(); buildStyles(); syncSize(); buildInk();
+  buildColors($('yearColors'), false, () => year.color, (v) => { year.color = v; saveYear(); }); labelShoot();
+  buildSeg($('modeList'), MODES, () => state.mode, setMode);
   buildSeg($('timerList'), TIMERS, () => state.timer, (v) => { state.timer = v; });
   requestAnimationFrame(loop);
   try {

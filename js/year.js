@@ -47,7 +47,8 @@ function measure(ctx, str, style, size) {
   for (let i = 0; i < str.length; i++) w += ctx.measureText(str[i]).width + (i < str.length - 1 ? size * style.spacing : 0);
   ctx.restore(); return w;
 }
-function paintChar(ctx, ch, x, y, style, size, t) {
+const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+function paintChar(ctx, ch, x, y, style, size, t, color) {
   const font = style.font(size); ctx.font = font; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
   if (style.id === 'gold') {
     ctx.save(); ctx.shadowColor = 'rgba(60,35,0,.45)'; ctx.shadowBlur = size * 0.1; ctx.shadowOffsetY = size * 0.04;
@@ -56,23 +57,24 @@ function paintChar(ctx, ch, x, y, style, size, t) {
     ctx.fillStyle = g; ctx.fillText(ch, x, y); ctx.restore();
     ctx.lineWidth = Math.max(1, size * 0.012); ctx.strokeStyle = 'rgba(110,70,10,.55)'; ctx.strokeText(ch, x, y);
   } else if (style.id === 'neon') {
+    const glow = color === '#ffffff' ? '#ff5a9b' : color; // 기본(흰색)일 땐 핑크 네온
     const fl = 0.92 + 0.08 * Math.sin(t * 9 + x);
     ctx.save(); ctx.lineJoin = 'round';
-    ctx.shadowColor = `rgba(255,70,140,${0.9 * fl})`; ctx.shadowBlur = size * 0.35; ctx.lineWidth = size * 0.07; ctx.strokeStyle = `rgba(255,110,170,${fl})`; ctx.strokeText(ch, x, y);
+    ctx.shadowColor = rgba(glow, 0.9 * fl); ctx.shadowBlur = size * 0.35; ctx.lineWidth = size * 0.07; ctx.strokeStyle = rgba(glow, fl); ctx.strokeText(ch, x, y);
     ctx.shadowBlur = size * 0.12; ctx.lineWidth = size * 0.025; ctx.strokeStyle = '#fff4f8'; ctx.strokeText(ch, x, y);
     ctx.restore();
   } else {
     ctx.save(); ctx.shadowColor = style.id === 'snow' ? 'rgba(90,130,190,.45)' : 'rgba(0,0,0,.28)'; ctx.shadowBlur = size * 0.12; ctx.shadowOffsetY = size * 0.03;
-    ctx.fillStyle = '#ffffff'; ctx.fillText(ch, x, y); ctx.restore();
+    ctx.fillStyle = color; ctx.fillText(ch, x, y); ctx.restore();
     if (style.id === 'snow') {
       const cap = snowCap(ch, font, size); ctx.drawImage(cap.img, x - cap.ox, y - cap.oy);
     }
   }
 }
-function paintStr(ctx, str, x, y, style, size, t, alpha = 1) {
+function paintStr(ctx, str, x, y, style, size, t, alpha = 1, color = '#ffffff') {
   ctx.save(); ctx.globalAlpha = alpha; ctx.font = style.font(size);
   let cx = x;
-  for (let i = 0; i < str.length; i++) { paintChar(ctx, str[i], cx, y, style, size, t); ctx.font = style.font(size); cx += ctx.measureText(str[i]).width + size * style.spacing; }
+  for (let i = 0; i < str.length; i++) { paintChar(ctx, str[i], cx, y, style, size, t, color); ctx.font = style.font(size); cx += ctx.measureText(str[i]).width + size * style.spacing; }
   ctx.restore();
 }
 
@@ -86,6 +88,7 @@ const DOT = radial(32, [[0, 'rgba(255,255,255,1)'], [0.45, 'rgba(255,255,255,.8)
 export class YearEffect {
   constructor() {
     this.styleId = 'round';
+    this.color = '#ffffff';            // 글자색 (금박은 항상 금색)
     this.pos = { x: 0.06, y: 0.86 };   // "202" 왼쪽 끝 · 글자 밑선 (캔버스 비율)
     this.size = 0.2;                   // 글자 크기 (캔버스 높이 비율)
     this.t = 0; this.d = { 6: null, 7: null }; this.flakes = [];
@@ -98,7 +101,7 @@ export class YearEffect {
     if (st.id === 'snow') this._snow(ctx, W, H, dt);
     const x = this.pos.x * W, y = this.pos.y * H, w = measure(ctx, '202', st, size);
     this.box = { x, y: y - size * 0.82, w, h: size * 0.98 };
-    paintStr(ctx, '202', x, y, st, size, this.t);
+    paintStr(ctx, '202', x, y, st, size, this.t, 1, this.color);
     // 손 배정: 화면 왼쪽 손 → 6, 오른쪽 손 → 7 (한 손이면 화면 위치로)
     const tgt = { 6: null, 7: null };
     if (hands.length >= 2) { tgt[6] = hands[0]; tgt[7] = hands[hands.length - 1]; }
@@ -110,12 +113,12 @@ export class YearEffect {
         const p = [h.palm[0] - half[dg], h.palm[1] + size * 0.06]; // 글자 밑변이 손바닥에 닿게
         cur = this.d[dg] = cur ? { x: lerp(cur.x, p[0], 0.45), y: lerp(cur.y, p[1], 0.45), a: Math.min(1, cur.a + dt * 5) } : { x: p[0], y: p[1], a: 0 };
       } else if (cur) { cur.a -= dt * 3; if (cur.a <= 0) this.d[dg] = cur = null; }
-      if (cur) paintStr(ctx, String(dg), cur.x, cur.y + Math.sin(this.t * 2.4 + dg) * size * 0.02, st, size, this.t, cur.a);
+      if (cur) paintStr(ctx, String(dg), cur.x, cur.y + Math.sin(this.t * 2.4 + dg) * size * 0.02, st, size, this.t, cur.a, this.color);
     }
     // 손이 안 보일 때: 202 옆에 6 · 7을 흐리게 띄워 안내
     if (!hands.length && !this.d[6] && !this.d[7]) {
-      paintStr(ctx, '6', x + w + size * 0.45, y + size * 0.12 + Math.sin(this.t * 2) * size * 0.03, st, size, this.t, 0.4);
-      paintStr(ctx, '7', x + w + size * 1.35, y - size * 0.32 + Math.sin(this.t * 2 + 1) * size * 0.03, st, size, this.t, 0.4);
+      paintStr(ctx, '6', x + w + size * 0.45, y + size * 0.12 + Math.sin(this.t * 2) * size * 0.03, st, size, this.t, 0.4, this.color);
+      paintStr(ctx, '7', x + w + size * 1.35, y - size * 0.32 + Math.sin(this.t * 2 + 1) * size * 0.03, st, size, this.t, 0.4, this.color);
     }
   }
   _snow(ctx, W, H, dt) {
