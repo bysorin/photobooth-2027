@@ -3,6 +3,7 @@ import { BeautyRenderer } from './beauty.js';
 import { FaceTracker, MaskPainter, buildOps, HandTracker } from './faces.js';
 import { LAYOUTS, SINGLE, THEMES, renderFrame, placeholder } from './frames.js';
 import { YearEffect, STYLES, stylePreview } from './year.js';
+import { t, getLang, collectStatic, applyLang } from './i18n.js';
 
 const W = 768, H = 480;             // 맥북 화면과 같은 16:10
 const CLIP_FPS = 12, CLIP_SEC = 3;  // 움직이는 네컷: 셔터 직전 3초
@@ -10,6 +11,7 @@ const MAX_REC = 60;                 // 영상 촬영 최대 길이(초)
 const $ = (id) => document.getElementById(id);
 
 const TONES = [{ id: 0, name: '원본' }, { id: 1, name: '맥북 웜' }, { id: 2, name: '흑백 화보' }];
+const LANGS = [{ id: 'ko', name: '한' }, { id: 'en', name: 'EN' }];
 const TIMERS = [{ id: 3, name: '3초' }, { id: 5, name: '5초' }, { id: 7, name: '7초' }];
 const MODES = [{ id: 'photo', name: '4컷 사진' }, { id: 'video', name: '영상' }];
 const BEAUTY = [
@@ -61,7 +63,8 @@ const video = document.createElement('video'); video.playsInline = true; video.m
 let faces = [], hands = [], gain = 1, gainTarget = 1, frameNo = 0, recording = null, lastClipAt = 0, clip = null;
 const lumaCanvas = document.createElement('canvas'); lumaCanvas.width = 48; lumaCanvas.height = 30;
 
-function setStatus(s, live = false) { const el = $('status'); el.querySelector('span').textContent = s; el.classList.toggle('live', live); }
+let statusKo = '카메라 준비 중';
+function setStatus(s, live = false) { statusKo = s; const el = $('status'); el.querySelector('span').textContent = t(s); el.classList.toggle('live', live); }
 function cropOf(v) {
   const vw = v.videoWidth, vh = v.videoHeight, a = W / H;
   if (vw / vh > a) { const w = vh * a; return { x: (vw - w) / 2, y: 0, w, h: vh }; }
@@ -115,7 +118,7 @@ function loop(now) {
 }
 function updateHint() {
   let h = '';
-  if (state.yearOn && handTracker.model && !hands.length && !state.session) h = '양손 손바닥을 펴서 내밀어 보세요 — 왼손 6, 오른손 7';
+  if (state.yearOn && handTracker.model && !hands.length && !state.session) h = t('양손 손바닥을 펴서 내밀어 보세요 — 왼손 6, 오른손 7');
   if ($('hint').textContent !== h) $('hint').textContent = h;
   if (tracker.landmarker && !state.session) setStatus(faces.length ? '얼굴 인식 중' : '얼굴 찾는 중', faces.length > 0);
 }
@@ -230,7 +233,7 @@ function setRecUI(on) {
   const b = $('shootBtn'); b.classList.toggle('stop', on); if (on) b.disabled = false; labelShoot(on);
 }
 function labelShoot(on = false) {
-  const s = on ? '녹화 멈추기' : state.mode === 'video' ? '영상 촬영 시작' : '4컷 촬영 시작';
+  const s = t(on ? '녹화 멈추기' : state.mode === 'video' ? '영상 촬영 시작' : '4컷 촬영 시작');
   $('shootBtn').setAttribute('aria-label', s); $('shootBtn').title = `${s} (Enter)`;
 }
 // 탭을 벗어나면 화면이 멈추므로 거기까지만 저장
@@ -243,7 +246,7 @@ const caption = () => $('caption').value.trim() || '2027';
 function openResult() {
   const isVideo = sess.kind === 'video', v = $('resultVid');
   $('result').hidden = false; $('result').classList.toggle('video', isVideo);
-  $('resultTitle').textContent = isVideo ? '영상 완성' : '네컷 완성'; $('vidCaption').textContent = isVideo ? '영상' : '움직이는 네컷';
+  $('resultTitle').textContent = t(isVideo ? '영상 완성' : '네컷 완성'); $('vidCaption').textContent = t(isVideo ? '영상' : '움직이는 네컷');
   v.muted = !isVideo; v.controls = isVideo; v.loop = !isVideo;
   if (isVideo) { v.play().catch(() => {}); return; }
   buildResultChoosers(); refreshResult();
@@ -265,9 +268,9 @@ function pickMime(audio) {
 }
 async function makeVideo() {
   const token = ++res.token, S = sess;
-  $('saveVideo').disabled = true; $('vidProgress').textContent = '영상 만드는 중';
+  $('saveVideo').disabled = true; $('vidProgress').textContent = t('영상 만드는 중');
   const mime = pickMime();
-  if (!mime || !HTMLCanvasElement.prototype.captureStream) { $('vidProgress').textContent = '이 브라우저는 영상 저장을 지원하지 않아요 (Chrome · Safari 최신 버전 권장)'; return; }
+  if (!mime || !HTMLCanvasElement.prototype.captureStream) { $('vidProgress').textContent = t('이 브라우저는 영상 저장을 지원하지 않아요 (Chrome · Safari 최신 버전 권장)'); return; }
   const canvas = renderFrame(S.layout, S.theme, S.shots, 0, caption(), undefined, frameOpts());
   const rec = new MediaRecorder(canvas.captureStream(30), { mimeType: mime, videoBitsPerSecond: 8_000_000 });
   const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -277,11 +280,11 @@ async function makeVideo() {
   await new Promise((resolve) => {
     const step = () => {
       if (token !== res.token) { rec.stop(); return resolve(); }
-      const t = (performance.now() - t0) / 1000;
-      const imgs = S.shots.map((s, i) => { const c = S.clips[i]; if (!c?.length || t > CLIP_SEC * 2) return s; return c[Math.floor((t % CLIP_SEC) * CLIP_FPS) % c.length]; });
-      renderFrame(S.layout, S.theme, imgs, t + 0.001, caption(), canvas, frameOpts());
-      $('vidProgress').textContent = `영상 만드는 중 ${Math.min(99, Math.round((t / DUR) * 100))}%`;
-      if (t >= DUR) { rec.stop(); return resolve(); }
+      const sec = (performance.now() - t0) / 1000;
+      const imgs = S.shots.map((s, i) => { const c = S.clips[i]; if (!c?.length || sec > CLIP_SEC * 2) return s; return c[Math.floor((sec % CLIP_SEC) * CLIP_FPS) % c.length]; });
+      renderFrame(S.layout, S.theme, imgs, sec + 0.001, caption(), canvas, frameOpts());
+      $('vidProgress').textContent = `${t('영상 만드는 중')} ${Math.min(99, Math.round((sec / DUR) * 100))}%`;
+      if (sec >= DUR) { rec.stop(); return resolve(); }
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -301,25 +304,25 @@ const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
 
 // ---------- UI ----------
 function buildSeg(el, items, get, set) {
-  el.innerHTML = items.map((it) => `<button data-id="${it.id}" class="${String(it.id) === String(get()) ? 'on' : ''}">${it.name}</button>`).join('');
+  el.innerHTML = items.map((it) => `<button data-id="${it.id}" class="${String(it.id) === String(get()) ? 'on' : ''}">${t(it.name)}</button>`).join('');
   el.onclick = (ev) => { const b = ev.target.closest('button'); if (!b) return; set(isNaN(+b.dataset.id) ? b.dataset.id : +b.dataset.id); buildSeg(el, items, get, set); };
 }
 function buildLayoutIcons() {
   const el = $('layoutIcons');
-  el.innerHTML = LAYOUTS.map((l) => `<button data-id="${l.id}" class="${l.id === state.layout ? 'on' : ''}" role="radio" aria-checked="${l.id === state.layout}" title="${l.name}">${LAYOUT_ICONS[l.id]}</button>`).join('');
+  el.innerHTML = LAYOUTS.map((l) => `<button data-id="${l.id}" class="${l.id === state.layout ? 'on' : ''}" role="radio" aria-checked="${l.id === state.layout}" title="${t(l.name)}" aria-label="${t(l.name)}">${LAYOUT_ICONS[l.id]}</button>`).join('');
   el.onclick = (ev) => { const b = ev.target.closest('button'); if (!b) return; state.layout = b.dataset.id; buildLayoutIcons(); buildFrames(); };
 }
 const PH = placeholder();
 function buildFrameChooser(el, get, set, getLayout) {
   el.innerHTML = '';
-  for (const t of THEMES) {
-    const b = document.createElement('button'); b.className = 'frame-opt' + (t.id === get() ? ' on' : ''); b.dataset.id = t.id;
-    const full = renderFrame(getLayout(), t.id, [PH, PH, PH, PH], 0, caption(), undefined, frameOpts());
+  for (const th0 of THEMES) {
+    const b = document.createElement('button'); b.className = 'frame-opt' + (th0.id === get() ? ' on' : ''); b.dataset.id = th0.id;
+    const full = renderFrame(getLayout(), th0.id, [PH, PH, PH, PH], 0, caption(), undefined, frameOpts());
     const th = document.createElement('canvas'); const sc = Math.min(150 / full.width, 124 / full.height);
     th.width = Math.round(full.width * sc); th.height = Math.round(full.height * sc);
     th.getContext('2d').drawImage(full, 0, 0, th.width, th.height);
-    b.append(th); const sp = document.createElement('span'); sp.textContent = t.name; b.append(sp);
-    b.onclick = () => { set(t.id); el.querySelectorAll('.frame-opt').forEach((x) => x.classList.toggle('on', x.dataset.id === t.id)); };
+    b.append(th); const sp = document.createElement('span'); sp.textContent = t(th0.name); b.append(sp);
+    b.onclick = () => { set(th0.id); el.querySelectorAll('.frame-opt').forEach((x) => x.classList.toggle('on', x.dataset.id === th0.id)); };
     el.append(b);
   }
 }
@@ -333,10 +336,10 @@ function buildBeauty() {
   const el = $('beautyList');
   el.innerHTML = BEAUTY.map((b) => {
     const st = state.beauty[b.id];
-    const sub = b.sub ? `<div class="sub"><span>${b.sub[0]}</span><span>${b.sub[1]}</span></div>` : '';
+    const sub = b.sub ? `<div class="sub"><span>${t(b.sub[0])}</span><span>${t(b.sub[1])}</span></div>` : '';
     return `<div class="ctl ${st.on ? '' : 'off'}" data-id="${b.id}">
-      <div class="top"><span class="name">${b.name}</span><span class="val">${fmt(b, st.v)}</span><span class="switch"><input type="checkbox" ${st.on ? 'checked' : ''} aria-label="${b.name} 켜기"><i></i></span></div>
-      <input type="range" min="${b.bi ? -50 : 0}" max="${b.bi ? 50 : 100}" step="1" value="${st.v}" aria-label="${b.name}">${sub}</div>`;
+      <div class="top"><span class="name">${t(b.name)}</span><span class="val">${fmt(b, st.v)}</span><span class="switch"><input type="checkbox" ${st.on ? 'checked' : ''} aria-label="${t(b.name)}"><i></i></span></div>
+      <input type="range" min="${b.bi ? -50 : 0}" max="${b.bi ? 50 : 100}" step="1" value="${st.v}" aria-label="${t(b.name)}">${sub}</div>`;
   }).join('');
   el.querySelectorAll('.ctl').forEach((row) => {
     const b = BEAUTY.find((x) => x.id === row.dataset.id), st = state.beauty[b.id];
@@ -349,9 +352,9 @@ function buildBeauty() {
 }
 function buildColors(el, auto, get, set) {
   const cur = get(), custom = cur && !COLORS.some((c) => c.id === cur);
-  el.innerHTML = (auto ? `<button class="auto ${cur ? '' : 'on'}" data-c="" aria-pressed="${!cur}">자동</button>` : '')
-    + COLORS.map((c) => `<button data-c="${c.id}" class="${c.id === cur ? 'on' : ''}" style="--c:${c.id}" title="${c.name}" aria-label="${c.name}" aria-pressed="${c.id === cur}"></button>`).join('')
-    + `<label class="custom ${custom ? 'on' : ''}" title="직접 고르기"><input type="color" value="${cur || '#ffffff'}" aria-label="글자색 직접 고르기"></label>`;
+  el.innerHTML = (auto ? `<button class="auto ${cur ? '' : 'on'}" data-c="" aria-pressed="${!cur}">${t('자동')}</button>` : '')
+    + COLORS.map((c) => `<button data-c="${c.id}" class="${c.id === cur ? 'on' : ''}" style="--c:${c.id}" title="${t(c.name)}" aria-label="${t(c.name)}" aria-pressed="${c.id === cur}"></button>`).join('')
+    + `<label class="custom ${custom ? 'on' : ''}" title="${t('직접 고르기')}"><input type="color" value="${cur || '#ffffff'}" aria-label="${t('글자색 직접 고르기')}"></label>`;
   const pick = (v) => { set(v); buildColors(el, auto, get, set); };
   el.onclick = (ev) => { const b = ev.target.closest('button'); if (b) pick(b.dataset.c); };
   el.querySelector('input').onchange = (ev) => pick(ev.target.value);
@@ -361,8 +364,8 @@ function buildInk() { buildColors($('inkList'), true, () => state.ink, setInk); 
 function buildStyles() {
   const el = $('styleList'); el.innerHTML = '';
   for (const s of STYLES) {
-    const b = document.createElement('button'); b.className = s.id === year.styleId ? 'on' : ''; b.title = s.name;
-    b.append(stylePreview(s.id)); const sp = document.createElement('span'); sp.textContent = s.name; b.append(sp);
+    const b = document.createElement('button'); b.className = s.id === year.styleId ? 'on' : ''; b.title = t(s.name);
+    b.append(stylePreview(s.id)); const sp = document.createElement('span'); sp.textContent = t(s.name); b.append(sp);
     b.onclick = () => { year.styleId = s.id; saveYear(); buildStyles(); };
     el.append(b);
   }
@@ -394,22 +397,37 @@ $('retake').onclick = () => { closeResult(); shoot(); };
 $('savePhoto').onclick = () => res.photoURL && download(res.photoURL, `photobooth-2027-${stamp()}.png`);
 $('saveVideo').onclick = () => res.videoURL && download(res.videoURL, `photobooth-2027-${stamp()}.${res.videoExt}`);
 
+// ---------- 언어 ----------
+let camErr = null;
+function showCamError() {
+  const m = $('camMsg'); m.hidden = false;
+  m.innerHTML = `${t('카메라를 켤 수 없어요')}<br><small>${t('주소창 옆 카메라 아이콘에서 권한을 허용한 뒤 새로고침해 주세요')} (${camErr.name})</small>`;
+}
+function buildAll() {
+  buildTones(); buildBeauty(); buildFrames(); buildLayoutIcons(); buildStyles(); syncSize(); buildInk(); labelShoot(!!clip);
+  buildSeg($('modeList'), MODES, () => state.mode, setMode);
+  buildColors($('yearColors'), false, () => year.color, (v) => { year.color = v; saveYear(); });
+  buildSeg($('timerList'), TIMERS, () => state.timer, (v) => { state.timer = v; });
+}
+function setLang(l) {
+  applyLang(l); buildSeg($('langList'), LANGS, getLang, (v) => { store.set('lang', v); setLang(v); buildAll(); });
+  $('status').querySelector('span').textContent = t(statusKo); updateHint(); if (camErr) showCamError();
+}
+
 // ---------- 시작 ----------
+collectStatic(document.body);
+setLang(store.get('lang', (navigator.language || 'ko').startsWith('ko') ? 'ko' : 'en')); // 처음엔 브라우저 언어를 따름
 async function start() {
   const fams = ["'DM Serif Display'", "'Bebas Neue'", "700 1em 'Caveat'", "'Anton'", "'Yellowtail'"];
   await Promise.race([Promise.all(fams.map((f) => document.fonts.load(f.includes('1em') ? f : `40px ${f}`).catch(() => {}))), sleep(4000)]);
-  buildTones(); buildBeauty(); buildFrames(); buildLayoutIcons(); buildStyles(); syncSize(); buildInk();
-  buildColors($('yearColors'), false, () => year.color, (v) => { year.color = v; saveYear(); }); labelShoot();
-  buildSeg($('modeList'), MODES, () => state.mode, setMode);
-  buildSeg($('timerList'), TIMERS, () => state.timer, (v) => { state.timer = v; });
+  buildAll();
   requestAnimationFrame(loop);
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     video.srcObject = stream; await video.play();
     setStatus('얼굴 · 손 인식 불러오는 중');
   } catch (err) {
-    const m = $('camMsg'); m.hidden = false;
-    m.innerHTML = `카메라를 켤 수 없어요<br><small>주소창 옆 카메라 아이콘에서 권한을 허용한 뒤 새로고침해 주세요 (${err.name})</small>`;
+    camErr = err; showCamError();
     setStatus('카메라 없음');
   }
   try { await Promise.all([tracker.init(), handTracker.ensure()]); setStatus('준비 완료', true); }
